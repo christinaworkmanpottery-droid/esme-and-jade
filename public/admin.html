@@ -93,9 +93,8 @@ function showToast(msg, type='success') {
 }
 
 async function api(path, method='GET', body=null) {
-    const sep = path.includes('?') ? '&' : '?';
-    const url = '/api/admin/' + path + sep + 'password=' + encodeURIComponent(adminPw);
-    const opts = { method, headers: { 'Content-Type': 'application/json' } };
+    const url = '/api/admin/' + path;
+    const opts = { method, cache: 'no-store', headers: { 'Content-Type': 'application/json', 'X-Admin-Password': encodeURIComponent(adminPw) } };
     if (body) opts.body = JSON.stringify(body);
     const res = await fetch(url, opts);
     if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || 'Request failed'); }
