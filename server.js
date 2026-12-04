@@ -24,7 +24,7 @@ function saveBlog(posts) { fs.writeFileSync(BLOG_FILE, JSON.stringify(posts, nul
 
 function loadSettings() {
   try { return JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')); }
-  catch { return { adminPasswordHash: hashPw('esmejade13') }; }
+  catch { return {}; }
 }
 function saveSettings(s) { fs.writeFileSync(SETTINGS_FILE, JSON.stringify(s, null, 2)); }
 
@@ -32,16 +32,48 @@ function hashPw(pw) { return crypto.createHash('sha256').update(pw).digest('hex'
 function uuid() { return crypto.randomUUID(); }
 
 // Init settings
-const settings = loadSettings();
-if (!settings.adminPasswordHash) { settings.adminPasswordHash = hashPw('esmejade13'); saveSettings(settings); }
+// Existing credentials migrate on successful authentication; no default password.
 
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
 // Admin auth middleware
+const failures = new Map();
+const WINDOW = 15 * 60 * 1000;
+function secureHash(pw) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return 'scrypt:' + salt + ':' + crypto.scryptSync(pw, salt, 64).toString('hex');
+}
+function equal(a,b) {
+  const x=Buffer.from(a), y=Buffer.from(b);
+  return x.length===y.length && crypto.timingSafeEqual(x,y);
+}
 function checkAdmin(req, res, next) {
-  const pw = req.query.password || req.body.password;
-  if (!pw || hashPw(pw) !== loadSettings().adminPasswordHash) return res.status(401).json({ error: 'Unauthorized' });
+  res.set('Cache-Control','no-store');
+  const key=req.ip, now=Date.now();
+  for(const [k,v] of failures) if(v.until<=now) failures.delete(k);
+  const prior=failures.get(key);
+  if(prior && prior.count>=10) return res.status(429).json({error:'Too many attempts; try again later'});
+  let pw='';
+  try { pw=decodeURIComponent(req.get('X-Admin-Password') || ''); } catch {}
+  const settings=loadSettings(), stored=settings.adminPasswordHash || '';
+  let valid=false;
+  if(pw && Buffer.byteLength(pw)<=1024) {
+    if(process.env.ADMIN_PASSWORD) valid=equal(hashPw(pw),hashPw(process.env.ADMIN_PASSWORD));
+    else if(/^scrypt:[a-f0-9]{32}:[a-f0-9]{128}$/.test(stored)) {
+      const [,salt,digest]=stored.split(':');
+      valid=equal(crypto.scryptSync(pw,salt,64).toString('hex'),digest);
+    } else if(/^[a-f0-9]{64}$/.test(stored)) valid=equal(hashPw(pw),stored);
+  }
+  if(!valid) {
+    if(failures.size>=10000 && !prior) return res.status(429).json({error:'Try again later'});
+    failures.set(key,{count:(prior?.count||0)+1,until:prior?.until||now+WINDOW});
+    return res.status(401).json({error:'Unauthorized'});
+  }
+  if(!process.env.ADMIN_PASSWORD && !stored.startsWith('scrypt:')) {
+    settings.adminPasswordHash=secureHash(pw); saveSettings(settings);
+  }
+  failures.delete(key);
   next();
 }
 
